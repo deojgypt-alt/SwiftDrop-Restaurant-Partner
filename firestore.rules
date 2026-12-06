@@ -1,0 +1,78 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function myData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function isAdmin() {
+      return signedIn() && myData().role == 'admin';
+    }
+    function isDelivery() {
+      return signedIn() && myData().role == 'delivery';
+    }
+    function isRestaurant() {
+      return signedIn() && myData().role == 'restaurant';
+    }
+    function myRid() {
+      return myData().restaurantId;
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.role == 'customer'
+        && !('restaurantId' in request.resource.data);
+      allow update: if signedIn() && (
+        (request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'mobile', 'addresses', 'favs']))
+        || isAdmin());
+      allow delete: if isAdmin();
+    }
+
+    match /restaurants/{id} {
+      allow read: if signedIn();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (isRestaurant() && id == myRid());
+    }
+
+    match /products/{id} {
+      allow read: if signedIn();
+      allow create: if isAdmin() || (isRestaurant() && request.resource.data.restaurantId == myRid());
+      allow update: if isAdmin() || (isRestaurant() && resource.data.restaurantId == myRid() && request.resource.data.restaurantId == myRid());
+      allow delete: if isAdmin() || (isRestaurant() && resource.data.restaurantId == myRid());
+    }
+
+    match /coupons/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    match /settings/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    match /orders/{id} {
+      allow read: if signedIn() && (
+        resource.data.customerUid == request.auth.uid
+        || isAdmin()
+        || isDelivery()
+        || (isRestaurant() && resource.data.restaurantId == myRid()));
+      allow create: if signedIn()
+        && request.resource.data.customerUid == request.auth.uid
+        && request.resource.data.status == 'placed';
+      allow update: if isAdmin()
+        || (signedIn() && resource.data.customerUid == request.auth.uid
+            && resource.data.status in ['placed', 'accepted']
+            && request.resource.data.status == 'cancelled'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+        || (isRestaurant() && resource.data.restaurantId == myRid()
+            && request.resource.data.customerUid == resource.data.customerUid)
+        || (isDelivery() && (resource.data.deliveryUid == '' || resource.data.deliveryUid == request.auth.uid)
+            && request.resource.data.customerUid == resource.data.customerUid);
+    }
+  }
+}
